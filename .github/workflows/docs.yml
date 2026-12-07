@@ -1,0 +1,24 @@
+name: docs
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check-docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.9"
+      # stdlib only: no camera, no network, no requirements.txt
+      - run: python3 scripts/check-docs.py
+      - name: Python files compile
+        run: python3 -m compileall -q lumix lumixcli server emulator tools
+      - name: Shell scripts parse
+        run: bash -n run.sh scripts/*.sh
