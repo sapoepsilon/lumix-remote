@@ -55,7 +55,7 @@ Panasonic publishes no spec, so this is unofficial and may break with firmware u
 | Other LUMIX bodies that support LUMIX Sync / Image App remote shooting (S5II, S1, GH5, GH6, G9, G9II, ...) | Untested; they run on the `generic` profile and may work. Reports and profiles welcome |
 
 Everything model-specific lives in a profile under `lumix/models/`. See
-[docs/adding-a-camera.md](docs/adding-a-camera.md) to add yours.
+[docs/camera-models.md](docs/camera-models.md#adding-a-model) to add yours.
 
 ## Quick start
 
@@ -121,6 +121,7 @@ flight, and avoids the command patterns that wedge the S5. Notes:
 - [docs/protocol-research.md](docs/protocol-research.md): Wi-Fi protocol, `cam.cgi` commands, live view
 - [docs/lumix-sync-wifi-flow.md](docs/lumix-sync-wifi-flow.md): the LUMIX Sync connection flow, step by step
 - [docs/bluetooth-research.md](docs/bluetooth-research.md) and [docs/ble-prior-art.md](docs/ble-prior-art.md): Bluetooth LE GATT map and pairing
+- [docs/ble-power-protocol.md](docs/ble-power-protocol.md): LUMIX Sync's BLE wake / Wi-Fi-on / power-off sequences and the advertised state byte
 - [docs/camera-models.md](docs/camera-models.md): model profiles
 - [Connection sequence](#connection-sequence-what-the-server-does) and [Known issues](#known-issues) below
 
@@ -477,9 +478,10 @@ and then sends nothing more. Log in `logs/smoke-*.log`.
 
 Changes are verified on a real camera only: `scripts/real-camera-smoke.sh`
 (above), `scripts/real-verify-*.sh`, the Bluetooth wake experiment
-(`tools/ble-wake-experiment.py`) and the checklist in
-[docs/qa-real-s5.md](docs/qa-real-s5.md). Real-camera traces cited in the code
-and docs are in `evidence/real-s5/`.
+(`tools/ble-wake-experiment.py`). Real-camera traces cited in the code and docs
+are in `evidence/real-s5/`. `python3 scripts/check-docs.py` (also run in CI)
+checks that the docs' links, paths, endpoints, flags and protocol constants
+still match the code.
 
 ## HTTP API
 

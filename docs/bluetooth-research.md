@@ -150,15 +150,7 @@ Aikhjarto captured LUMIX Sync (Android HCI snoop) against a G9II and addresses c
 - **Remote wakeup:** nothing in Aikhjarto's code or notes. Per the manual, LUMIX Sync just connects over BLE and asks for Remote shooting, and the camera powers up and starts Wi-Fi. So "wake" is BLE connect + login + the Wi-Fi command above, sent while the switch is OFF [?].
 - No other public reverse engineering of Lumix BLE was found (MRSa/A01d only has Olympus BLE power-on; pylumix, GMaster, libgphoto2 and liblumix are Wi-Fi only; GitHub and web searches for the UUIDs found nothing).
 
-### Mapping G9II handles to S5 UUIDs [?]
-The S5 service layout lines up structurally with the G9II handle sequence:
-- Service `054ac620-…ac0d`: read `03e23a31` (challenge, 0x002A), write `8d08a420` and `cd7a71a0` (responses, 0x002C/0x002E), write `e182ec40` + notify `e182ec41` (Wi-Fi start, 0x0030/0x0032), reads `e206a5c0`/`a09fad60` (name, 0x0036/0x0038).
-- `1d74afe0`: one write + one notify, probably GPS (0x003E).
-- `34738720`: one write + one notify, probably clock (0x0044/0x0046).
-- `5ae57260`: write + notify + write, probably Wi-Fi command / result / SSID (0x004A/0x004C/0x004E).
-- `7ddc40a0` or `f3b05360`: probably shutter (0x0068/0x006A) and other settings.
-
-This is a hypothesis. Confirm it with the read-back checks in section 5, or with an Android HCI snoop of LUMIX Sync against this S5.
+The S5 UUID for each of these, read from the LUMIX Sync APK, is in [ble-power-protocol.md](ble-power-protocol.md#1-gatt-map-used-by-the-app-s5-generation) section 1.
 
 ## 3. User steps on the camera [manual]
 Pairing (one-time). The camera shows no passkey (Just Works). Up to 16 devices can be registered, but only one can be connected at a time.
@@ -180,28 +172,10 @@ For wake and Wi-Fi via BLE:
 
 (The menu labels match the manual. The extracted manual text garbles the icon path, so check them on the camera.)
 
-## 4. Proposed protocol for wake + Wi-Fi-on
+The wake protocol and test plan first proposed here were carried out; the sequence in use is [ble-power-protocol.md](ble-power-protocol.md) sections 3 and 8.
 
-1. Scan for name `^S5-` or Panasonic manufacturer data. Expect it to advertise while the switch is OFF only if Remote Wakeup is on [manual].
-2. Connect (bonded, so encryption comes up automatically).
-3. Read the challenge (`03e23a31`), write both responses (`8d08a420`, `cd7a71a0`) using the LUMIX Sync XOR constants, and wait for the login-ok notify.
-4. Write the clock (Auto Clock Set).
-5. Join the home network: write the SSID to the SSID char, then the "join" command, wait for its notify, then send the "start Wi-Fi" command. This should power up the camera from OFF.
-6. Keep the BLE link (or drop it) and hand over to the existing Wi-Fi flow: TCP-scan :60606 or wait for the SSDP alive, then req_acc, SUBSCRIBE, recmode.
-7. Shutter can also go over BLE as a fallback when Wi-Fi is down.
-
-## 5. Next test plan (needs a quiet camera: no Wi-Fi agent, phone app closed)
-1. Pair from the Mac (camera in Pairing standby). Check that a bond appears and the phone's pairing survives (camera keeps a registered list).
-2. Read-only checks once bonded: read every readable char and log values (expect model `DC-S5`, firmware `2.03`, name `S5-XXXXXX`, and a changing 4-byte challenge).
-3. Login: challenge/response. Success means a notify, and no disconnect after a few seconds.
-4. Clock write (harmless, easy to verify on screen).
-5. Wi-Fi join with the camera ON, then the same with the switch OFF and Remote Wakeup ON.
-6. Measure standby advertising: how long the camera keeps advertising after switch-OFF, and battery % per hour with Remote Wakeup on.
-
-## 6. Risks
+## 4. Risks
 - **Single link:** one BLE central at a time. If the phone's LUMIX Sync auto-reconnects, the Mac can't connect (and the reverse). Pairing the Mac does not remove the phone (16-slot list, oldest evicted only past 16) [manual].
-- **Pairing may need app-level registration** during pairing mode (LUMIX Sync may write a device name or ID). If the bond succeeds but login fails, capture LUMIX Sync with an Android HCI snoop to see what it sends.
-- **G9II-to-S5 differences:** the S5 (2020, LUMIX Sync gen 1) may use different constants or char order than the G9II (2023). The UUID mapping above is structural guesswork.
 - **Battery:** with Remote Wakeup ON, Bluetooth stays powered while the switch is OFF and the battery drains [manual]. Panasonic gives no figure and no timeout. Measure it before relying on it, and consider a USB-C PD dummy battery for a fixed rig.
 - **Writes to unknown chars:** the 7ddc40a0 / f3b05360 services have many write-only chars, possibly settings or firmware related. Only write chars whose purpose is confirmed.
 - **macOS:** the CoreBluetooth address is per-host and can change after a Bluetooth reset or unpair. Pairing prompts appear as system dialogs. A launchd backend needs its own Bluetooth permission.

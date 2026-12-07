@@ -169,34 +169,10 @@ Other modes: `accctrl` (`req_acc`, `req_acc_g`, `req_acc_e`, `req_acc_can`), `ge
 
 S5 capability `camcmdlist` only lists `tele-*`, `wide-*`, `poweroff`, `4kphoto_marking`; the other camcmds are implicit.
 
-## 15. Our err_busy problem: explanation and recovery
+## 15. How LUMIX Sync avoids `err_busy` wedges
 
-### What our log shows
-Settings keep working, but `camcmd` (capture, recmode, playmode, autoreviewunlock) and often `startstream` answer `err_busy`, starting after a `mod_Play` Cam_Sync event. Our client then retries recmode and re-sends startstream every ~5 s (watchdog), and later `getstate` itself answers `err_reject`.
-
-### What LUMIX Sync does differently
+When `camcmd` and `startstream` answer `err_busy` while settings still work, the camera holds its remote-shooting lock in a body-side state (playback, auto-review, card write, body menu), announced by `mod_Play` and/or `busy`. LUMIX Sync's rules, which the server follows (README "Connection sequence" and "Known issues"):
 1. It never fights a camera-side mode change. `mod_Play` is ignored; `busy`/`busy_no_msg` stops live view and **stops sending camcmd** until `lens_Atta` arrives, and only then runs stopstream -> recmode -> startstream once.
 2. It never re-sends startstream on a running stream and never sends recmode from a watchdog. recmode is sent once per live-view start (5 x 1 s retries max), then it gives up and waits for the next lifecycle event.
 3. It SUBSCRIBEs exactly once per session, right after req_acc and before any mode change, then spends 1-2 s on read-only getinfo calls. It never re-subscribes on a live session; if anything goes wrong it tears the whole session down.
 4. Its watchdog is strict: getstate `err_reject` (or 3 failed/busy tries, or 30 s without a successful reply) = disconnected -> UNSUBSCRIBE -> full reconnect (req_acc, SUBSCRIBE, raw_img_send, capability, allmenu, curmenu, lens, touch_type, getstate, device_name).
-5. It sends `User-Agent: LUMIX Sync` (we send `LumixRemoteMac/0.1`; the camera reports `appname LUMIX_Sync` in capability and may key behaviour on it [unverified]).
-
-### Hypothesis
-`err_busy` on camcmd with working setsetting means the S5 holds its "remote shooting" lock elsewhere: the camera is in a body-side state (playback entered by the camera, auto-review, card write, body menu) and announces that with `mod_Play` and/or `busy`. In that state every mode/shutter command is refused with err_busy, while settings writes are still accepted. LUMIX Sync waits for the camera to release the lock (`update`, then `lens_Atta` when it is back in rec and ready). Our client instead keeps sending recmode/startstream/capture into the busy window, and the re-subscribe path (SUBSCRIBE while in rec, recmode during the camera's own switch -> `err_critical`) can leave the camera's remote state machine stuck so that it never emits `lens_Atta` again. The later `getstate err_reject` shows the camera eventually dropped our session; LUMIX Sync would have reconnected from scratch at that point, while our client keeps using the dead session.
-
-Secondary contributors worth removing: periodic startstream resends (every ~5 s, alternating ok/err_busy in our log), `recmode` sent immediately after touch_type with no getstate in between, touch off sent with real coordinates instead of `0/0`, and the extra 2 Hz getsetting focal/shtrspeed + 15 s curmenu polling (LUMIX Sync only polls getstate at 1 Hz and reads curmenu after changes/events).
-
-### Recommended recovery sequence (mirrors LUMIX Sync)
-1. Handle Cam_Sync like the app: `busy`/`busy_no_msg` -> stop live view (stopstream once), stop all camcmd/startstream, keep 1 Hz getstate, show "camera in use". `update` -> clear busy. `lens_Atta` -> clear busy and run the live-view start once: `stopstream` -> `camcmd recmode` (up to 5 tries, 1 s apart) -> `startstream`. Then `getinfo lens` (and `getinfo curmenu` to resync our UI).
-2. `mod_Play` alone -> do nothing automatic (mark mode=play, keep live view off). Do not send recmode in response. Only send recmode on an explicit user action (or on `lens_Atta`/`mod_Rec`), once, with the 5 x 1 s budget.
-3. Never re-send startstream while a stream is supposed to be running; if frames stop, treat that as a lifecycle event (wait for an event, or do one full live-view restart after the camera is not busy).
-4. On `err_busy` from camcmd: retry the same command up to 5 times, 1 s apart, then surface the error and stop. No other commands in between (single in-flight request).
-5. If `getstate` answers `err_reject`, fails 3 times, or nothing succeeded for 30 s: treat as disconnected. `stopstream` (best effort), UNSUBSCRIBE, then full reconnect exactly in the app's order: `ddd` -> `accctrl req_acc` (1 s loop on ok_under_research*) -> SUBSCRIBE (camera should be in play right after a fresh accept) -> wait 200 ms -> `setsetting raw_img_send` -> `getinfo capability` -> `getinfo allmenu` -> `getinfo curmenu` -> `getinfo lens` -> `getsetting touch_type` -> `getstate` -> `setsetting device_name` -> start 1 Hz getstate -> only then the live-view start (stopstream, recmode, startstream).
-6. If the camera is still wedged after a full reconnect (camcmd err_busy, no events), it is not something the app can recover over Wi-Fi either; the app has no "unlock" command beyond the ones listed (`autoreviewunlock`, `menu_exit`, `capture_cancel`, `touch*release`). Worth one test each before power-cycling: `camcmd menu_exit`, `camcmd capture_cancel`, `camcmd autoreviewunlock`.
-7. Send `User-Agent: LUMIX Sync` on cam.cgi and `Panasonic Android/1 DM-CP` on SUBSCRIBE to remove UA as a variable.
-
-### Tests to confirm on the S5
-- Log every NOTIFY with timestamps next to every cam.cgi request, and check whether `busy`/`update`/`lens_Atta` bracket the err_busy window.
-- Press Play on the body during remote: expect `busy` + `mod_Play`; press half-shutter: expect `update`/`lens_Atta`/`mod_Rec`. Check whether camcmd is err_busy exactly between them.
-- Repeat the failing scenario with the app-like client (no watchdog startstream, no recmode on mod_Play) and see if the wedge still happens.
-- Check if any setsetting reply carries `<closemenu mode="playmode"/>` right before a `mod_Play`.

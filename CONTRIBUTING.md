@@ -25,14 +25,15 @@ Bluetooth section).
 
 - Keep changes focused; one feature or fix per PR.
 - Verify on a real camera (`scripts/real-camera-smoke.sh`, the `scripts/real-*.sh`
-  checks, [docs/qa-real-s5.md](docs/qa-real-s5.md)) and say in the PR what you ran.
-- Update the README or `docs/` when behaviour or the protocol notes change.
+  checks) and say in the PR what you ran.
+- Update the README or `docs/` when behaviour or the protocol notes change;
+  `python3 scripts/check-docs.py` (CI runs it) catches docs that drifted from the code.
 - Be careful with commands that can wedge a camera (rapid `recmode` switching,
   `SUBSCRIBE` in rec mode); see "Known issues" in the README.
 
 ## Supporting a new camera model
 
-See [docs/adding-a-camera.md](docs/adding-a-camera.md). A short issue with the
+See [docs/camera-models.md](docs/camera-models.md#adding-a-model). A short issue with the
 model, firmware and what works is already useful.
 
 ## Privacy

@@ -5,7 +5,7 @@
     .venv-ble/bin/python tools/ble-wake-experiment.py --variant notify-only
     .venv-ble/bin/python tools/ble-wake-experiment.py --variant baseline
 
-Variants (docs/ble-power-protocol.md sections 7-8):
+Variants (docs/ble-power-protocol.md section 8):
   baseline     one BLE session, the pre-2026-10-13 bytes (clock up front, old read
                order, no notify rediscovery): reproduces today's failure
   notify-only  one session with the new login: notifications re-enabled after
