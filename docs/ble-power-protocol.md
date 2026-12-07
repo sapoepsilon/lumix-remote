@@ -177,147 +177,8 @@ So the cause is camera state, not bytes:
 - **Success cases:** after a Wi-Fi `camcmd poweroff`, during the camera's post-BLE-wake standby, or within a few minutes of an earlier Wi-Fi session.
 - **Failure cases:** after a hand power cycle, including state `06 _fast`. The 2026-10-11 night failures also followed a hand power cycle with Remote Wakeup ON, from `07` → `02`.
 
-What we never see (macOS):
-- Every CCCD write returns "attribute not found" (CoreBluetooth lists no descriptors before registration). We only ever received `18345be1` and `7be5fe6e`.
-- `e182ec41` (the Wi-Fi start result) arrives even though its CCCD write fails (first seen 2026-10-15 09:09:40, `01`). `e182ec43` (camera Wi-Fi requests) and `4cf487c0` (clock request) have not been seen.
-
----
-
-## 5. Root-cause hypotheses, ranked
-
-1. **We ignore the state-dependent purpose (high).** After a hand power-off, the S5 advertises `sleep_pow_off_fast`. In that state LUMIX Sync never requests STA: it uses purpose `05` with connect type `01` and joins the camera's own AP (fast boot). The body powers up for our `03`/`02` request but doesn't join the home network. It probably raises its SoftAP or waits for a second connection.
-   - Fits: 23:19 (state 6), the 2026-10-11 night (state 7).
-   - Doesn't explain 20:05 (state 0) alone.
-   - Not yet checked: nobody scanned for the camera's `S5-…` SSID during a failed wake.
-2. **We use one session where the app uses two (medium-high).** For a sleeping body the app connects, wakes it, then reconnects on the `wakeup` advertisement and repeats the request.
-   - Run B → C is the only switch-OFF success that started from `02`, and it took two sessions.
-   - Our single-session wake leaves the body in a ~30 s standby that we never use.
-3. **The camera refuses, and we can't see the refusal (medium).** After a hand power cycle the camera may answer `e182ec41 = 01`, "cannot remote wakeup".
-   - The help text tells the user to check "the connection access point in the Wi-Fi settings" [APK string `msg_cannot_restart_remote_wakeup`].
-   - Our missing CCCDs hide it. Explains 20:05/20:08: camera on, hand-booted, ack `00`, then nothing.
-4. **Hand power cycle resets the camera's "remote via network" context (medium-low).** The successes all follow a Wi-Fi session or a camcmd/BLE power transition, and Panasonic documents (for BGH1) that a hand power-off disables Remote Wakeup [doc].
-5. **Smaller differences from the app (low each, but cheap to remove):**
-   - unsolicited clock write before the Wi-Fi commands (the app writes it only on `4cf487c0`);
-   - read order `e206a5c0` before `03e23a31` (the `K5.j` path reads `03e23a31` first);
-   - we skip the `c97cf1a5` read (the app always reads it, and in purpose 3 its read callback is what triggers the SSID write);
-   - extra `9c781c60` read the app never does;
-   - fixed 0.3 s sleep instead of waiting for the `0d6f1880` write response (bleak `response=True` already waits);
-   - no retry of a failed write (the app retries 3× at 500 ms).
-   - Not differences: MEI0 id handling (same 16 bytes, which the camera accepts, else HCI 0x13 after the name write) and bonding (the app never bonds either).
-6. **10:56 today (separate problem):** the camera advertised but never accepted a connection. Candidates: another central held the single BLE link (phone LUMIX Sync, or a stale macOS connection from the server's helper), or a low battery. Test with `system_profiler SPBluetoothDataType` and by checking that the phone app is closed.
-
-### Does the camera stop advertising or accepting wake? (question 2)
-- **Advertising:** it kept advertising state `06` from about 22:18 on 2026-10-12 until at least 11:30 on 2026-10-13 [S5].
-- **Accepting connections:** the 10:56 connects failed, cause unknown.
-- **What the app shows:** no keepalive or "stay wakeable" command. Remote Wakeup, Returning from Sleep Mode and Auto Transfer are camera menu settings. The help text says Bluetooth keeps running with the switch OFF and drains the battery [doc].
-- **Registration dependence:** the camera drops an unregistered MEI0 id. The app auto-connects only to the last-connected camera (`CurrentConnectedAddress`). Purpose 5 vs 3 depends on the `_fast` flag.
-
----
-
-## 6. Proposed `lumix/ble.py` changes (applied 2026-10-13, see section 8)
-
-```diff
-@@ class LumixBle:
-+    async def rediscover_cccds(self) -> int:
-+        """After registration, ask CoreBluetooth to discover descriptors again and
-+        enable notify on the 10 LUMIX Sync chars; return how many succeeded.
-+        (Before registration the S5 shows no CCCDs to macOS.)"""
-+
-     async def login(self) -> bytes:
-         try:
-             await self.register()
--            await self.read(CH_CAMERA_SSID)   # LUMIX Sync reads this next; keep the order
--            key = await self.read(CH_INITIAL_INFORM)
-+            key = await self.read(CH_INITIAL_INFORM)       # K5.j order
-+            await self.read(CH_CAMERA_SSID)
-+            await self.read(CH_CAMERA_AP_PASS)             # app always reads it; value not kept
-+            await self.rediscover_cccds()                  # see e182ec41 / e182ec43 / 4cf487c0
-@@
--    async def wifi_join(self, ssid=None, purpose=PURPOSE_REMOTE, sta=True):
-+    async def wifi_join(self, ssid=None, purpose=PURPOSE_REMOTE, sta=True):
-         ...
--        if sta:
--            await self.write(CH_WIFI_CMD, bytes([WIFI_STA]))
--            await asyncio.sleep(0.3)
-+        if sta:
-+            await self.write(CH_WIFI_CMD, bytes([WIFI_STA if ack[:1] == b"\0" else WIFI_SOFTAP]))
-         await self.write(CH_WIFI_START, bytes([purpose]))
-+        res = await self.wait_notify(CH_WIFI_START_ACK, 5.0)    # 00 ok, 01 refused
-+        if res and res[:1] == b"\x01":
-+            raise BleStepError("wifi", "camera refused remote wake-up (e182ec41=01): "
-+                               "it is busy or its Wi-Fi access point setting is wrong")
-+
-+    def on_any_notify(self, uuid, data): ...   # log every notify, answer 4cf487c0 with the clock
-@@ async def wake(...):
--    c = LumixBle(name, scan_timeout=30, on_event=log)
-+    adv = (await scan(10.0, name, stop_on_first=True) or [{}])[0]
-+    state = adv.get("state_byte")
-+    out["adv_state_before"] = state
-+    FAST = {6, 7, 9, 10}
-+    SLEEP = {1, 4, 5, 6, 7, 8, 9, 10}
-+    c = LumixBle(name, scan_timeout=30, on_event=log)
-     ...
--        try:
--            await c.set_clock()
--        except Exception as e:
--            log("clock: %s" % describe(e))
-+        # no unsolicited clock: LUMIX Sync writes it only when 4cf487c0 asks
-         step = "wifi"
--        await c.wifi_join(ssid, purpose=purpose, sta=sta)
-+        if state in SLEEP:
-+            # stage 1 (app: Bt Wakeup dialog): wake the body, then let it re-advertise
-+            await c.wifi_join(ssid, purpose=purpose, sta=sta)
-+            await c.close()
-+            woke = await wait_state(name, {0, 2}, timeout=40)   # 'wakeup' or 'normal'
-+            out["adv_state_after_wake"] = woke
-+            c = LumixBle(name, scan_timeout=20, on_event=log)  # stage 2 (app: reconnect on 'wakeup')
-+            await c.connect(); await c.login()
-+            await c.wifi_join(ssid, purpose=purpose, sta=sta)
-+        else:
-+            await c.wifi_join(ssid, purpose=purpose, sta=sta)
-+        if state in FAST:
-+            out["note"] = ("camera advertised a _fast sleep state; LUMIX Sync uses its own AP "
-+                           "(purpose 05, type 01) here, STA may be ignored")
-```
-
-- `wait_state()` is a small scan loop over `scan()` that returns the first state byte in the set.
-- Keep the SoftAP branch (`purpose=5, sta=False`, joining the camera AP the way `first_register` does) behind a flag. It takes the Mac off the LAN.
-
----
-
-## 7. Minimal real-device experiment
-
-Run one variable per step. Stop after the first step that brings the camera onto the LAN. For each wake, log:
-- the adv state before, during and after (`bin/lumix-ble scan` every 2 s);
-- every notify;
-- a macOS Wi-Fi scan for an `S5-…` SSID (`system_profiler SPAirPortDataType`, passive);
-- an ARP/`:60606` check.
-
-1. **Reproduce and look for the SoftAP.**
-   - Close LUMIX Sync on the phone and switch the camera OFF by hand.
-   - Confirm adv state `06`.
-   - Run today's `wake` once. While it waits, scan Wi-Fi for `S5-…`. If the SSID shows up, hypothesis 1 is confirmed.
-2. **Two-stage STA.**
-   - With the same start state, do stage 1 as in step 1.
-   - As soon as the scan shows `00` or `02` (within ~30 s), open a new session: registration, then SSID, `03`, ack, `02`, `e182ec40=03`.
-   - Wi-Fi coming up confirms hypothesis 2.
-3. **See the refusal.** Repeat step 1 with descriptor re-discovery and notify enabled after registration, and log `e182ec41` / `e182ec43` / `4cf487c0`.
-4. **Control.**
-   - Turn the camera ON by hand and go through the server's Wi-Fi session.
-   - "Power off" from the UI (camcmd), then wake. Expected: success, as at 14:29.
-5. **Setting check (only if step 1 shows `06`).** Look at Bluetooth > Returning from Sleep Mode on the camera. Set Remote priority vs Shutter priority and see whether the state byte changes `06` ↔ `04` after the next hand power-off.
-
-User's physical steps:
-- Close phone app.
-- Camera switch OFF.
-- Wait one minute.
-- Say "ready".
-- (Step 4) Switch camera ON.
-- (Step 4) Pick Remote favorite.
-- (Step 5) Open Bluetooth menu.
-- (Step 5) Read Returning-from-Sleep value.
-
-Wake cap: each step costs one wake (2 per 10 min). Steps 1-3 need about 4 wakes and steps 4-5 about 2, so the cap stretches the whole plan over at least 30 min. Check the battery between steps.
+Notifications on macOS:
+- Every CCCD write returns "attribute not found" (CoreBluetooth lists no descriptors before registration), yet notifications still arrive: `18345be1`, `7be5fe6e` and `e182ec41` (section 9). `e182ec43` (camera Wi-Fi requests) and `4cf487c0` (clock request) have not been seen.
 
 ---
 
@@ -343,7 +204,7 @@ Run against the real S5 on 2026-10-13 12:19-12:27 with `tools/ble-wake-experimen
 
 ### Follow-ups after the real run (2026-10-13, unit-tested, not yet re-run on the camera)
 
-- `wifi_join`: ~~when no notify subscription succeeded, the `e182ec41` wait is skipped~~ (wrong, see section 9). Now the wait runs whenever a notification has arrived on the link (the `18345be1` ack always does), and for 2 s otherwise; `01` raises `BleRefused`.
+- `wifi_join`: the wait runs whenever a notification has arrived on the link (the `18345be1` ack always does), and for 2 s otherwise; `01` raises `BleRefused`.
 - Pre-scan: `adv_snapshot` keeps scanning for up to `ADV_SLEEP_GAP_S` until an advertisement carries the state byte. If the state is still None, `wake` uses two-session anyway and logs `WARNING: no advertised state ...` (result field `note_state`). That is safe for an awake camera: stage 1 is connect + login + close with no Wi-Fi or power write (the same login a single-session wake does first), and `wait_state` returns on the first ~1 s scan that shows 0/2, so an awake body costs one extra connection.
 - UI: the wake progress text says it can take up to ~3 minutes (run 2 took 168 s).
 
@@ -361,7 +222,6 @@ Run against the real S5 on 2026-10-13 12:19-12:27 with `tools/ble-wake-experimen
 Real-device notes (2026-10-13):
 - The tool's own pre-wake snapshot was 6 s, so its `adv_state_before` was None from state 6 in both runs; it now uses the 100 s window.
 - The "new Wi-Fi network" fallback fired at ~35 s in both runs, including the run that never connected, so it was neighbour churn, not the camera AP. It was dropped from the summary and relabelled `fingerprint_churn` in the event log. No `S5-…` SSID was seen (SSIDs are redacted without Location permission).
-- Open (later corrected, section 9: e182ec41 does arrive): e182ec41/e182ec43/4cf487c0 stay invisible on macOS; the switch-OFF start case has not been run with this code yet.
 
 Not changed: `emulator/` has no BLE model.
 
@@ -384,7 +244,7 @@ Trace: `/tmp/lumix-server.log` (ble.trace lines 09:09:28-09:11:11) and `logs/cam
 ### Verdict
 - **LUMIX Sync has no BLE-only power-off for any body.** The only power-off request it sends is Wi-Fi `GET http://<camera-ip>/cam.cgi?mode=camcmd&value=poweroff` on the Wi-Fi session that is already open.
 - **On the S5 the path is pure Wi-Fi.** The app writes nothing over BLE for power-off, and the menu entry is hidden unless a Wi-Fi camera is connected.
-- **The previous pass was wrong about the gate.** It is not `rec=on` and `warn_disp=interval_fail`. Those are same-named obfuscated getters in the Wi-Fi `getstate` parser (`p188x5/C2210i.java:284-290, 415-421`). The real gate is BLE purpose `01` plus the presence of `a31a7a87`, see below.
+- **The gate for the BLE pre-check is BLE purpose `01` plus the presence of `a31a7a87`** (Q2 below), not `rec=on` / `warn_disp=interval_fail` (those are same-named obfuscated getters in the Wi-Fi `getstate` parser, `p188x5/C2210i.java:284-290, 415-421`).
 
 ### Call graph, string to wire
 1. Strings: `s_09004` "Turn off the camera" (`res/values/strings.xml:1514`), `s_09019` "Turn OFF the connected device?" (`:1528`), `s_09020` "Power OFF" (`:1529`), `s_09071` "Some images have not been transferred to the smartphone.\nTurn OFF the connected device?" (`:1577`). `ply_action_camera_power_off`, `setup_ask_camera_power_off` and `setup_btn_power_off` (`:951, 1760, 1770`) are referenced only from `R.java`. No layout or code uses them, so they are dead.

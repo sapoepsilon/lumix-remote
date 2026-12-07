@@ -91,3 +91,6 @@ XXXX = S5.derive(
 ```
 
 `derive()` deep-copies, so changing a nested value never touches the S5 profile.
+
+Can't write the profile yourself? Open an issue with the model, firmware version,
+the scrubbed `ddd` XML and what worked (connect, live view, shutter, files, Bluetooth).

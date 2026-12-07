@@ -1,6 +1,6 @@
 # Lumix S5 (DC-S5) Wi-Fi protocol research
 
-Compiled 2026-10-11 from public sources. Nothing was tested on a real S5. Panasonic publishes no spec for this API (the beta LUMIX SDK is USB/Windows). Everything here is reverse-engineered by third parties. Tags: [S5IIX] = confirmed on S5IIX, [G9II] = G9II, [old] = GH3/GH4/G80/GX80-era, [?] = unverified.
+Compiled 2026-10-11 from public sources, before any S5 test: useful for other bodies. What the S5 actually does is in [lumix-sync-wifi-flow.md](lumix-sync-wifi-flow.md), `lumix/models/dc_s5.py` and `evidence/real-s5/`. Panasonic publishes no spec for this API (the beta LUMIX SDK is USB/Windows). Everything here is reverse-engineered by third parties. Tags: [S5IIX] = confirmed on S5IIX, [G9II] = G9II, [old] = GH3/GH4/G80/GX80-era, [?] = unverified.
 
 ## 1. Transport and pairing
 - Control: HTTP GET `http://<ip>/cam.cgi?mode=<m>&type=<t>&value=<v>&value2=<v2>`, port 80. Replies are XML `<camrply><result>ok</result>...</camrply>` (`Content-Type: text/xml`, `Server: Panasonic`), or CSV text `ok,a,b,c` for accctrl.
@@ -76,17 +76,3 @@ Playback / download:
 - Not credible: larszu/lz-camera-bridge claims S5/GH6 support but its client is invented (token, `menu set iris_...`), do not trust. williamwu1234/lumix-s1m2-research and ShaoCI-Hz/lumix-fullframe-reverse cover firmware/USB, no Wi-Fi protocol found. Found nothing tested on S1, original S5, GH5, or GH6 over Wi-Fi.
 - Official alternatives: LUMIX Tether (S5 supported, USB, Windows/macOS) and LUMIX SDK; not Wi-Fi.
 - Licensing: GPL-3.0 (Aikhjarto) and CC BY-ND code must not be copied into a permissive repo; reimplement from protocol facts.
-
-## 6. Unknowns to test on the real S5
-1. Which handshake the S5 (firmware 2.x/3.x) accepts: plain `req_acc`, `req_acc_g`+`req_acc_e` variant A (hex UDN/name) or variant B (hash_wifi). Record every raw reply.
-2. Whether pairing needs BLE or only the on-camera approval dialog; behaviour of the first-time connect dialog.
-3. Is `X-SESSION_ID` mandatory or does the camera also bind by client IP.
-4. Exact `setsetting` type/value strings for WB (incl. Kelvin), shutter, ISO list, exposure comp, aperture on S5; dump `allmenu`, `curmenu`, `capability` once and archive them.
-5. Live-view header length/layout on S5, frame size (S5 may send larger than VGA), fragmentation, whether `FF D8` can appear in the header.
-6. Touch AF coordinate space and which of `touch`/`touchaf`/`touchcapt` works (`getsetting&type=touch_type`).
-7. Whether the S5 supports power zoom/`zoomstop` (lens dependent) and focus-by-wire `camctrl&type=focus` steps.
-8. Session timeout length, recovery after Wi-Fi drop, and behaviour when the camera auto-sleeps.
-9. Via-network mode: does it answer SSDP on the same subnet, multicast via Mac Wi-Fi, mDNS name; AP-mode behaviour with macOS Local Network permission.
-10. Playback: Browse paging limits, RAW (`.RW2`) availability, HLG/V-Log video file URLs, download stalls and Range support.
-11. Whether live view works while recording video and during capture, and if photo capture needs recmode re-entry.
-12. Whether the original DC-S5 uses the same handshake as the S5IIX (the only liblumix evidence).

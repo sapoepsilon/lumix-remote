@@ -2,18 +2,11 @@
 
 A fake LUMIX DC-S5 that speaks the same Wi-Fi protocol as the real body (cam.cgi, UPnP ddd/ContentDirectory/GENA, :50001 files, UDP live view) and reproduces the failure modes we hit on 2026-10-11, so the server and UI can be developed and QA'd without a camera. Built from the recordings in `probe-results/` (gitignored) and `probe-results/FINDINGS.md`; identifiers are replaced with fake ones.
 
-## Server requirement (for the multi-camera refactor) — read first
-
-The emulator cannot listen on port 80 without root, and several emulators on one machine need distinct ports. The server must let each camera override its camera-side ports and must not assume one camera per IP:
-
-1. **Per-camera port map** `{http, upnp, files}` (defaults `80 / 60606 / 50001`), used everywhere the client talks to the camera:
-   - cam.cgi: `http://<ip>:<http>/cam.cgi?...` (omit `:80` for real bodies).
-   - ddd `GET :<upnp>/Lumix/Server0/ddd`, GENA `SUBSCRIBE/UNSUBSCRIBE :<upnp>/Server0/CMS_event`, Browse `POST :<upnp>/Server0/CDS_control`, discovery probes of `:<upnp>`.
-   - Downloads: the camera's own `<res>` URLs carry its port, but the client rebuilds them from `cam.ip`; use `cam.ip:<files>` there. (The emulator's `<res>` URLs already carry the right host:port, so trusting the URL port also works.)
-   - CLI flags + `cameras.json` `ports`, e.g. `--camera-ip 127.0.0.1 --camera-http-port 8080 --camera-upnp-port 60606 --camera-files-port 50001`. The WIP tree on 2026-10-11 23:30 already has these flags and `CameraConfig.http_port/upnp_port/files_port`; with them the current server connects to the emulator end to end (connect, live view at 25 fps, file browsing, Range download, power-cycle reconnect).
-2. **Per-camera client-side ports**: each camera needs its own UDP live-view port (`startstream&value=<port>`) and either its own GENA callback port or its own callback path on a shared port. The camera streams to the IP that sent `startstream`, so two cameras on one live-view port would mix frames.
-3. **Don't key camera sessions by IP alone.** Two emulators on `127.0.0.1` differ only by port. Key by registry id (or `ip:http_port`), and make "claimed IPs" / discovery skip-lists port-aware, or run emulators on distinct loopback IPs (`--host-step`, below).
-4. **No SSDP from the emulator.** It doesn't multicast `ssdp:alive`, so the server must be given the address (`--camera-ip` / registry entry) rather than discover it.
+The server talks to it through per-camera port overrides (`--camera-http-port`,
+`--camera-upnp-port`, `--camera-files-port`, or `ports` in the camera's registry
+entry). The emulator sends no SSDP, so always give the server its address. The
+add-camera wizard can't set camera-side ports: use `lumix cameras add --http-port ...`
+or `PATCH /api/cameras/{id}`.
 
 ## Run
 

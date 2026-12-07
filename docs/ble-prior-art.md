@@ -145,11 +145,4 @@ not a counter/CRC [INFERRED from the two sources agreeing].
   turns camera on and joins Wi-Fi; BT stays powered (battery drain).
   (Documented for S5II; S5 menu likely similar [SPECULATION].)
 
-## Suggested next experiments (cheapest first)
-1. Re-run your Mac connection but log the actual first ATT PDU (PacketLogger / `sudo log stream` / ESP32 sniffer) to see whether
-   bleak/CoreBluetooth sends a read before you do.
-2. From any central (ESP32 NimBLE is proven): connect in Pairing mode, enable CCCDs in the Image App order, write MEI0 with a
-   fresh `4D454930 0100 1000 8001 + 6 random bytes`, write name, wait for notifies, then read 03e23a31/e206a5c0.
-3. Parse mfr data byte[2] (0x3A,0x00,state,...) to confirm state 3 = pairing and to learn the sleep/wakeup states for wake.
-4. For wake: with Remote Wakeup on and the switch OFF, scan the adv state, then connect + MEI0 as a registered identity; log
-   what it takes (sleep states 1/4/6 are the candidates).
+The experiments this survey suggested were run; results are in [bluetooth-research.md](bluetooth-research.md) 1b-1d and [ble-power-protocol.md](ble-power-protocol.md).
